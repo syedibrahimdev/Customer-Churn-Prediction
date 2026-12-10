@@ -1,10 +1,13 @@
+from pathlib import Path
+from typing import Literal
+
 import joblib
-import numpy as np
 import pandas as pd
 import shap
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field
-from typing import Literal
+
+from churn_preprocessing import align_to, build_features
 
 app = FastAPI(
     title="Customer Churn Prediction API",
@@ -12,8 +15,9 @@ app = FastAPI(
     version="1.0.0",
 )
 
-MODEL_PATH = "../models/churn_model.pkl"
-FEATURES_PATH = "../models/feature_columns.pkl"
+MODELS_DIR = Path(__file__).resolve().parent.parent / "models"
+MODEL_PATH = MODELS_DIR / "churn_model.pkl"
+FEATURES_PATH = MODELS_DIR / "feature_columns.pkl"
 
 model = joblib.load(MODEL_PATH)
 feature_columns = joblib.load(FEATURES_PATH)
@@ -53,41 +57,9 @@ class PredictionResponse(BaseModel):
 
 
 def preprocess_input(customer: CustomerInput) -> pd.DataFrame:
-    """
-    Replicates the exact preprocessing from notebooks/02_preprocessing.ipynb
-    so the API's encoding matches what the model was trained on.
-    """
-    data = customer.model_dump()
-    df = pd.DataFrame([data])
-
-    # Feature engineering (must match training exactly)
-    df['tenure_group'] = pd.cut(
-        df['tenure'],
-        bins=[0, 12, 24, 48, 60, np.inf],
-        labels=['0-1yr', '1-2yr', '2-4yr', '4-5yr', '5yr+']
-    )
-
-    addon_services = ['OnlineSecurity', 'OnlineBackup', 'DeviceProtection',
-                       'TechSupport', 'StreamingTV', 'StreamingMovies']
-    df['num_addon_services'] = sum((df[col] == 'Yes').astype(int) for col in addon_services)
-
-    df['avg_monthly_spend'] = df['TotalCharges'] / df['tenure'].replace(0, 1)
-
-    # Binary encoding
-    binary_map = {'Yes': 1, 'No': 0, 'Male': 1, 'Female': 0}
-    binary_cols = ['gender', 'Partner', 'Dependents', 'PhoneService', 'PaperlessBilling']
-    for col in binary_cols:
-        df[col] = df[col].map(binary_map).astype(int)
-
-    # One-hot encode multi-category columns
-    multi_cat_cols = ['MultipleLines', 'InternetService', 'OnlineSecurity', 'OnlineBackup',
-                       'DeviceProtection', 'TechSupport', 'StreamingTV', 'StreamingMovies',
-                       'Contract', 'PaymentMethod', 'tenure_group']
-    df = pd.get_dummies(df, columns=multi_cat_cols)
-
-    df = df.reindex(columns=feature_columns, fill_value=0)
-
-    return df
+    """Encode one request with the same code the model was trained with."""
+    raw = pd.DataFrame([customer.model_dump()])
+    return align_to(build_features(raw), feature_columns)
 
 
 @app.get("/")
