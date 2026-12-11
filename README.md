@@ -26,7 +26,7 @@ Acquiring a new customer costs far more than retaining an existing one — yet m
 
 This project uses a two-service architecture, mirroring how ML systems are actually deployed in production — not a single script that does everything.
 
-1. **FastAPI Backend** (`api/main.py`) — loads the trained model once at startup, accepts raw customer data, applies the exact same preprocessing used in training, and returns a churn probability + SHAP-based explanation
+1. **FastAPI Backend** (`api/main.py`) — loads the trained model once at startup, accepts raw customer data, encodes it with the same `churn_preprocessing.py` module the training notebooks use, and returns a churn probability + SHAP-based explanation
 2. **Streamlit Dashboard** (`app.py`) — a separate frontend that sends HTTP requests to the API and renders the results — it never touches the model directly
 
 **Data flow:** `Streamlit form` → `HTTP POST /predict` → `FastAPI (preprocessing → model.predict_proba → SHAP)` → `JSON response` → `Streamlit renders chart`
@@ -35,17 +35,35 @@ This project uses a two-service architecture, mirroring how ML systems are actua
 
 ## 📊 Model Performance
 
-| Model | ROC-AUC | F1 (Churn class) |
-|-------|---------|-------------------|
-| Logistic Regression | 0.842 | 0.608 |
-| Random Forest | 0.823 | 0.588 |
-| **XGBoost (tuned)** | **0.845** (test) | **0.625** |
+| Model | ROC-AUC | F1 (Churn class) | Recall (Churn class) |
+|-------|---------|-------------------|----------------------|
+| Logistic Regression (baseline) | 0.842 | 0.615 | 0.79 |
+| Random Forest (baseline) | 0.825 | 0.546 | 0.49 |
+| **XGBoost (tuned)** | **0.845** | **0.625** | **0.82** |
+
+All figures are on the same stratified test set (1,409 customers, 374 churners), threshold 0.5.
 
 Class imbalance (73.5% No Churn / 26.5% Churn) was handled via XGBoost's `scale_pos_weight` (2.769), not SMOTE — this avoids generating synthetic data and keeps the model's probability calibration closer to the real distribution.
 
-XGBoost was selected as the final model despite a slightly lower ROC-AUC than Logistic Regression, because it scored highest on F1 for the churn class — the metric that matters most for catching customers who are actually about to leave (recall on the minority class).
+Logistic Regression is a strong baseline here (within 0.003 ROC-AUC). XGBoost was kept because it catches more churners (recall 0.82) at a higher F1, and its tree structure gives exact, fast SHAP explanations per prediction.
 
-Hyperparameter tuning via `RandomizedSearchCV` confirmed no overfitting: CV ROC-AUC (0.848) and test ROC-AUC (0.845) are nearly identical.
+Hyperparameter tuning via `RandomizedSearchCV` (20 candidates × 5 folds) confirmed no overfitting: CV ROC-AUC (0.848) and test ROC-AUC (0.845) are nearly identical.
+
+### Lift: what a retention team actually gets
+
+A retention budget covers only part of the customer base, so the useful question is how concentrated churners are at the top of the risk ranking:
+
+| Top % of customers by predicted risk | Churn rate in group | Share of all churners captured | Lift vs. random |
+|---|---|---|---|
+| 10% | 74.3% | 27.8% | 2.80× |
+| 20% | 65.5% | 49.2% | 2.47× |
+| 30% | 57.8% | 65.2% | 2.18× |
+
+Contacting the riskiest 20% of customers reaches about half of everyone who would churn.
+
+### Train/serve consistency
+
+Feature engineering and encoding live in one module, `churn_preprocessing.py`, imported by both the training notebook and the API. An earlier version kept two copies that had drifted apart: the notebook encoded `gender`, `Dependents` and `PhoneService` as 1 for whichever value appeared first in the CSV, while the API used `Male`/`Yes` = 1, so those three features reached the model inverted and changed the predicted class for 2.1% of test customers. The shared module uses explicit mappings and fixed category lists, fails loudly on unknown values or column mismatches, and `tests/test_api.py` asserts that the API returns exactly the offline model's prediction for real customers.
 
 ---
 
@@ -91,11 +109,15 @@ customer-churn-prediction/
 ├── api/
 │   └── main.py                       # FastAPI backend endpoint
 │
+├── churn_preprocessing.py            # Shared feature encoding (training + API)
+├── tests/                            # Preprocessing and API consistency tests
+│
 ├── reports/                          # Saved charts from notebooks
 │
 ├── app.py                            # Streamlit dashboard (calls the API)
 ├── requirements.txt                  # Streamlit + client dependencies
-├── requirements-api.txt              # FastAPI service dependencies
+├── api/requirements-api.txt          # FastAPI service dependencies
+├── requirements-dev.txt              # API dependencies + pytest
 └── README.md
 ```
 
@@ -118,7 +140,7 @@ python -m venv venv
 # macOS/Linux:
 source venv/bin/activate
 
-pip install -r requirements-api.txt
+pip install -r api/requirements-api.txt
 ```
 
 **Setup — Dashboard environment:**
@@ -132,10 +154,9 @@ source venv-streamlit/bin/activate
 pip install -r requirements.txt
 ```
 
-**Run — Terminal 1 (API, using `venv`):**
+**Run — Terminal 1 (API, using `venv`, from the repository root):**
 ```bash
-cd api
-uvicorn main:app --reload --port 8000
+uvicorn api.main:app --reload --port 8000
 ```
 Visit `http://localhost:8000/docs` to test it directly.
 
@@ -144,6 +165,12 @@ Visit `http://localhost:8000/docs` to test it directly.
 streamlit run app.py
 ```
 Visit `http://localhost:8501`.
+
+**Tests (API environment):**
+```bash
+pip install -r requirements-dev.txt
+pytest
+```
 
 ---
 
@@ -174,6 +201,7 @@ Visit `http://localhost:8501`.
 - [x] SHAP explainability (global + individual)
 - [x] FastAPI backend with Pydantic validation
 - [x] Streamlit dashboard calling the API
+- [x] Shared preprocessing module + train/serve consistency tests
 - [ ] Deploy API (Render) + Dashboard (Streamlit Cloud)
 - [ ] Batch prediction endpoint (CSV upload)
 - [ ] Model monitoring / drift detection over time

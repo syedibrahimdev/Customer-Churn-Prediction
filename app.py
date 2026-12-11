@@ -23,7 +23,7 @@ def check_api_health() -> bool:
 if not check_api_health():
     st.error(
         "⚠️ Cannot reach the prediction API. Make sure the FastAPI backend is running "
-        f"at {API_URL} (locally: `uvicorn main:app --reload --port 8000` inside the `api/` folder)."
+        f"at {API_URL} (locally: `uvicorn api.main:app --reload --port 8000` from the repository root)."
     )
     st.stop()
 
